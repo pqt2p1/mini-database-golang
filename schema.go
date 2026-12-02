@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -20,6 +21,13 @@ type Value struct {
 type Record struct {
 	Cols []string
 	Vals []Value
+}
+
+// RangeRecord specifies inclusive lower and upper primary-key tuples.
+type RangeRecord struct {
+	Cols      []string
+	ValStarts []Value
+	ValEnds   []Value
 }
 
 func (r *Record) AddStr(col string, val []byte) *Record {
@@ -148,6 +156,52 @@ func (db *DB) Get(table string, record *Record) (bool, error) {
 	}
 	*record = Record{Cols: def.Cols, Vals: append(values, fields...)}
 	return true, nil
+}
+
+// RangeQuery returns complete rows in primary-key order using inclusive bounds.
+func (db *DB) RangeQuery(table string, bounds *RangeRecord) ([]Record, error) {
+	if bounds == nil {
+		return nil, fmt.Errorf("nil range bounds")
+	}
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	def, err := db.table(table)
+	if err != nil {
+		return nil, err
+	}
+	start, err := orderValues(def, Record{Cols: bounds.Cols, Vals: bounds.ValStarts}, int(def.PKeys))
+	if err != nil {
+		return nil, fmt.Errorf("lower bound: %w", err)
+	}
+	end, err := orderValues(def, Record{Cols: bounds.Cols, Vals: bounds.ValEnds}, int(def.PKeys))
+	if err != nil {
+		return nil, fmt.Errorf("upper bound: %w", err)
+	}
+	lower, err := encodeRecordKey(def.Prefix, start)
+	if err != nil {
+		return nil, err
+	}
+	upper, err := encodeRecordKey(def.Prefix, end)
+	if err != nil {
+		return nil, err
+	}
+	pairs, err := db.kv.GetRange(lower[:], upper[:])
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]Record, 0, len(pairs))
+	for _, pair := range pairs {
+		primary, err := decodeRecordKey(def, pair.Key)
+		if err != nil {
+			return nil, err
+		}
+		fields, err := decodeRowValues(def.Types[def.PKeys:], pair.Value)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, Record{Cols: slices.Clone(def.Cols), Vals: append(primary, fields...)})
+	}
+	return rows, nil
 }
 
 // Insert writes a complete row if the primary key is absent.

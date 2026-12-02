@@ -76,6 +76,69 @@ func appendKeyInt(dst []byte, value int64) []byte {
 	return append(dst, encoded[len(encoded)-width:]...)
 }
 
+func decodeRecordKey(def TableDef, key []byte) ([]Value, error) {
+	if len(key) != maxKeySize || key[0] != def.Prefix {
+		return nil, fmt.Errorf("invalid row key for table %q", def.Name)
+	}
+	data := key[1:]
+	values := make([]Value, def.PKeys)
+	for i, kind := range def.Types[:def.PKeys] {
+		values[i].Type = kind
+		var err error
+		if kind == TypeInt64 {
+			values[i].I64, data, err = readKeyInt(data)
+		} else {
+			values[i].Str, data, err = readKeyBytes(data)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decode primary key column %q: %w", def.Cols[i], err)
+		}
+	}
+	encoded, err := encodeRecordKey(def.Prefix, values)
+	if err != nil || !bytes.Equal(encoded[:], key) {
+		return nil, fmt.Errorf("invalid primary key encoding for table %q", def.Name)
+	}
+	return values, nil
+}
+
+func readKeyInt(data []byte) (int64, []byte, error) {
+	if len(data) == 0 || data[0] > 17 {
+		return 0, nil, fmt.Errorf("invalid integer tag")
+	}
+	tag := int(data[0])
+	width := tag - 9
+	var payload uint64
+	if tag <= 8 {
+		width = 8 - tag
+		payload = ^uint64(0)
+	}
+	if len(data)-1 < width {
+		return 0, nil, fmt.Errorf("truncated integer")
+	}
+	for _, b := range data[1 : width+1] {
+		payload = payload<<8 | uint64(b)
+	}
+	return int64(payload), data[width+1:], nil
+}
+
+func readKeyBytes(data []byte) ([]byte, []byte, error) {
+	var value []byte
+	for i := 0; i < len(data); i++ {
+		b := data[i]
+		if b == 0 {
+			i++
+			if i == len(data) || (data[i] != 0 && data[i] != 255) {
+				return nil, nil, fmt.Errorf("invalid byte string escape")
+			}
+			if data[i] == 0 {
+				return value, data[i+1:], nil
+			}
+		}
+		value = append(value, b)
+	}
+	return nil, nil, fmt.Errorf("unterminated byte string")
+}
+
 func encodeRowValues(values []Value) ([]byte, error) {
 	var data []byte
 	for _, value := range values {

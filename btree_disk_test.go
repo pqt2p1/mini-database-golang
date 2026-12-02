@@ -118,6 +118,23 @@ func TestDiskInsertSplitsFullRoot(t *testing.T) {
 	if depth != 2 || !slices.Equal(got, want) {
 		t.Fatalf("tree after root split has depth %d and %d records, want depth 2 and %d matching records", depth, len(got), len(want))
 	}
+	bound := NewKeyEntryFromInt(100)
+	it, err := NewBPTreeDisk(path).SeekGE(bound.data[maxKeySize-bound.length:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer it.Close()
+	for _, entry := range want[leafMaxKV:] {
+		if item, ok := it.Deref(); !ok || item != entry {
+			t.Fatalf("iterator returned %+v, %t, want %+v", item, ok, entry)
+		}
+		if err := it.Next(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if it.Valid() || it.reader.file != nil {
+		t.Fatal("exhausted iterator did not release its file")
+	}
 }
 
 func TestDiskPageCapacity(t *testing.T) {

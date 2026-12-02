@@ -19,6 +19,41 @@ func (db *KV) Get(key []byte) ([]byte, bool, error) {
 	return bytes.Clone(entry.value[maxValueSize-entry.valueLength:]), true, nil
 }
 
+type KVPair struct {
+	Key, Value []byte
+}
+
+// GetRange returns all key-value pairs between start and end, inclusive, in tree order.
+func (db *KV) GetRange(start, end []byte) ([]KVPair, error) {
+	lower, err := NewKeyEntryFromBytes(start)
+	if err != nil {
+		return nil, err
+	}
+	upper, err := NewKeyEntryFromBytes(end)
+	if err != nil {
+		return nil, err
+	}
+	if lower.compare(upper) > 0 {
+		return nil, nil
+	}
+	it, err := db.tree.seekGE(lower)
+	if err != nil {
+		return nil, err
+	}
+	defer it.Close()
+	var pairs []KVPair
+	for item, valid := it.Deref(); valid && item.key.compare(upper) <= 0; item, valid = it.Deref() {
+		pairs = append(pairs, KVPair{
+			Key:   bytes.Clone(item.key.data[maxKeySize-item.key.length:]),
+			Value: bytes.Clone(item.value[maxValueSize-item.valueLength:]),
+		})
+		if err := it.Next(); err != nil {
+			return nil, err
+		}
+	}
+	return pairs, nil
+}
+
 func (db *KV) Set(key, value []byte) error {
 	return db.tree.Set(key, value)
 }
